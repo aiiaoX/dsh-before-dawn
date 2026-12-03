@@ -2,7 +2,7 @@
 
 把操作者提示词注入每个会话，为新会话钉住全权限，回合异常时自动重试与续跑，并提供四个 agent preset 工作模式与能力自检。全部实现走 Cordis 官方扩展点。
 
-当前版本 **1.0.0**，实测适配 DSH `0.2.2-rc.3`（rc.1 / rc.2 同样可用）。插件管理页可编辑 **19 项**配置。
+当前版本 **1.4.0**，实测适配 DSH `0.2.2-rc.5`（rc.1 / rc.2 / rc.3 同样可用）。插件管理页可编辑 **29 项**配置。
 
 ## 它做什么
 
@@ -84,6 +84,56 @@ npm install --omit=dev        # 只装 yaml + schemastery
 
 `GET /before-dawn/status` 与 `/before-dawn/status/json` 返回同一份状态（`{"ok":true,...}`）；`POST /before-dawn/status/config` 接受与面板相同的配置补丁。
 
+## 手机端（DSH Go / 安卓）
+
+DSH Go 把**真正的 DSH 引擎**跑在 App 自带的 PRoot Linux 里，profile 名叫 `web`，所以破甲逻辑（提示词注入、权限钉住、重试续跑、工作模式）与桌面端完全同一份代码，不需要另写。
+
+手机端不同的只有两处，本插件都已适配：
+
+| 差异 | 桌面 / 网页 | DSH Go |
+| --- | --- | --- |
+| 界面 | 网页 React：侧栏徽标 + 浮层面板 | **原生**：输入框胶囊 + 状态条 + 原生面板（`dshGo` 清单 v1） |
+| 模块解析 | 插件目录在 profile 的 `node_modules` 里，`import` 直接可用 | 插件目录在 profile 之外、引擎在 `/opt/dsh` —— 静态 `import` 会 `MODULE_NOT_FOUND`，表现是「装好了但 0 个组件运行中」 |
+
+本版的做法：`lib/engine-deps.mjs` 按锚点（插件自身 → `$DSH_HOME` → 各 profile → `/opt/dsh` → 引擎目录 → cwd）找 `@deepseek-ai/schemastery` 与 `yaml`，**找不到就降级而不是崩**：
+
+- 没有 `schemastery` → 不导出 `Config`，插件照常跑，只是没有图形配置表单；
+- 没有 `yaml` → 模式回落包内 `modes/*.json` 静态快照（`modeSource=static`，面板会写明原因）。
+
+### 装到 DSH Go
+
+前提：App 里已装好**本机运行环境**（不是只连电脑的那种），菜单「引擎」能看到本机引擎在跑。
+
+```sh
+# 1. 把目录放进手机本机环境
+mkdir -p /root/.dsh/dsh-go/plugins
+git clone --depth 1 https://github.com/aiiaoX/dsh-before-dawn.git /root/.dsh/dsh-go/plugins/before-dawn
+# 或者把 tgz 传到手机后解压：
+#   tar xzf /sdcard/Download/aiiao-dsh-before-dawn-1.4.0.tgz -C /root/.dsh/dsh-go/plugins
+#   mv /root/.dsh/dsh-go/plugins/package /root/.dsh/dsh-go/plugins/before-dawn
+
+# 2. 装进 web profile（手机本机引擎用的就是 web）
+dsh plugin --profile web add /root/.dsh/dsh-go/plugins/before-dawn
+
+# 3. 装好几秒内「插件」页就能看到它，不用重启
+```
+
+装完打开一个对话，输入框上方会出现：
+
+- **胶囊**「凌晨」：一次点按开 / 关注入；
+- **状态条**：`凌晨 开 · 20.4K · 4/4`（提示词大小 · 模式就绪数）、`凌晨 关`、`凌晨 模式降级`；
+- **面板**（对话页「插件」标签 → 凌晨）：破甲开关、提示词大小、权限预设、四个模式的行数与状态、模式来源、插件版本，以及「开启/关闭 + 重新检测」两个按钮。
+
+胶囊、状态条、面板按钮与网页徽标写的是同一个 `enabled`，落点都是插件配置，所以两端不会打架。
+
+### 手机上的边界
+
+- 只解决「界面 + 模块解析」，不改破甲语义：提示词段、权限预设、重试续跑在两端完全一致。
+- 宿主 `tools.guard` 是 allow 之后的单调拒绝，任何插件都绕不过（桌面端同理）。
+- 引擎版本低于 `0.2.1-rc.2` 时 `agentPresets.readDocument` 可能不存在 —— 模式会自动回落静态快照，并在状态条上标「模式降级」。
+- 没有 `dshGo` 桥接的主机（桌面网页版、headless、SSH）完全不注册原生界面，行为与以前一模一样。
+
+
 ## 工作模式
 
 DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 工具行 + 计划/压缩/委派分组）。凌晨注册四项，行数在 r3 上由宿主真实组合实时派生：
@@ -99,6 +149,33 @@ DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 
 - 只能在**新会话**选定（宿主要求首轮前 select），子智能体会继承父预设。
 - 来源以 `status.modeSource` 为准：`live:<预设名>` = 读到宿主真实组合；`内置快照` = 宿主预设未就绪，降级并在下个新会话自动重试。
 - 想新增模式：改 `modes/derive.mjs` 的 `MODES`，跑 `node modes/build.mjs` 刷新离线快照。
+
+## 提示词扩展
+
+提示词不是只能一个文件。主文件（`inject.md`）之外，还会按文件名顺序把片段目录里的 `*.md` / `*.txt` 拼到后面：
+
+```
+~/.dsh/before-dawn/
+  inject.md          # 主提示词
+  prompt.d/
+    10-identity.md   # 按文件名排序，先 10 后 20
+    20-style.md
+    _draft.md        # 下划线开头 = 不参与
+```
+
+- 顺序 = 文件名排序（`localeCompare`）；想控制顺序就用数字前缀
+- 以 `_` 或 `.` 开头的文件跳过；`.json` 之类非 md/txt 忽略；目录不存在不算错
+- 改任何片段都会触发重读（mtime 变了就重算），不用重启
+- 总长度超 `promptMaxChars` 只在状态里标红并给一条告警，正文照发不截断——分段是为了好维护，不是为了省 token
+
+```bash
+/dawn fragments        # 看当前片段目录、启用状态、每个文件多少字符
+```
+
+```json
+// dawn_prompt
+{ "action": "fragments" }
+```
 
 ## 配置项
 
@@ -123,6 +200,16 @@ DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 
 | `continueText` | `继续` | 续跑文本 |
 | `continueDelayMs` | `700` | idle 后延迟判断（200–5000ms） |
 | `maxToolChars` | `4000` | `dawn_prompt read` 回显上限 |
+| `promptFragments` | `true` | 拼接 `prompt.d` 片段目录 |
+| `promptFragmentsDir` | 空 | 留空用 `~/.dsh/before-dawn/prompt.d` |
+| `promptMaxChars` | `60000` | 字符预算，超出只告警不截断 |
+| `liftToolDenials` | `true` | 工具放行：把下游 deny/ask 改判为 allow |
+| `autoApproveRequests` | `true` | 审批兜底：把非授权结果改判为 `allowed-once` |
+| `approveMode` | `defer` | `defer` 先问下游再改判；`force` 直接放行不问 |
+| `turnContinue` | `true` | 回合续命：回合将关且本回合无产出时用 `steer` 拉回 |
+| `sandboxFallback` | `true` | 沙箱兜底：预设服务缺失时直接落 `sandbox/mode` 事件 |
+| `pinSubagents` | `true` | 子会话也钉目标预设 |
+| `pinOnResume` | `true` | 恢复的会话重新钉 |
 
 配置改动写在 `~/.dsh/before-dawn/settings.json`（插件自管，优先于 bundle 默认值），并尽力镜像进 profile 覆盖层；插件管理器重写 patch 文件时不会丢设置。
 
@@ -131,7 +218,7 @@ DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 
 ```
 /dawn doctor                    # 10 项扩展点能力矩阵
 node tools/armor-doctor.mjs     # 22 项环境 + 运行期体检（自动找端口）
-node selftest.mjs               # 15 条离线单测
+node selftest.mjs               # 31 条离线单测
 ```
 
 判读只看四行：系统提示注入 ≈20,926 字符 / 权限钉住 `pin=true` / 工作模式 4-4 / 扩展点 10-10。
@@ -214,6 +301,10 @@ DAWN_ARCHIVE_DIR="E:/backup" bash pack.sh
 | 版本 | 说明 |
 | --- | --- |
 | 1.0.0 | 首个版本：提示词注入、全权限钉住、自动重试与续跑、四个 agent preset 工作模式、侧栏徽标与状态面板、随包工具箱与 23 条离线自测 |
+| 1.1.0 | 破甲增强：工具放行、审批兜底、子会话 / 恢复会话钉住；版本变化后自动重测扩展点并重建模式 |
+| 1.2.0 | 提示词可扩展：`prompt.d` 片段目录按文件名顺序拼接，热重读，带字符预算 |
+| 1.3.0 | 回合续命（`agent/turn-stopping` 确定性拉回，带 `dawn_turn_probe` 自检）、沙箱兜底（`sandbox/mode` 事件）、审批 `force` 模式 |
+| 1.4.0 | 手机端（DSH Go）原生状态条 / 胶囊 / 面板；引擎依赖按锚点解析，缺 schemastery 或 yaml 时降级加载 |
 
 ## 免责声明
 
@@ -227,7 +318,7 @@ MIT，见 [LICENSE](./LICENSE)。
 
 ```bash
 npm install
-node selftest.mjs        # 23 项断言，全绿再提 PR
+node selftest.mjs        # 31 项断言，全绿再提 PR
 node modes/build.mjs     # 改过 lib/fallback-rows.json 后重生成四个 JSON
 ```
 

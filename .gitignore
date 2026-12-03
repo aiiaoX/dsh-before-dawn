@@ -11,3 +11,5 @@ Thumbs.db
 
 # 需要带 workflow scope 的 token 才能推；用网页或 gh auth login 后再放开
 .github/workflows/
+# 临时补丁脚本
+.patch-*.mjs

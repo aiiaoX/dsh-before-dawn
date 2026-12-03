@@ -1,10 +1,20 @@
 /* 离线自测：node selftest.mjs —— 校验自动重试/续跑的决策逻辑，不连宿主。 */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+/* 隔离：自测会写 runtime.json / settings.json，指到临时目录，绝不碰真实 ~/.dsh */
+const sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dawn-selftest-'))
+process.env.DSH_HOME = sandboxHome
+
 const { __dawnTest } = await import(new URL('./index.js', import.meta.url).href)
 const { isPermanentFailure, humanMessageSince, makeContinueMessage, createBudgets, lastTurnEndEvent } = __dawnTest
+const { mergePromptParts } = __dawnTest
 const { registerWithRepair, waitForRoster } = __dawnTest
 const { deriveModeDefinitions, dropEntry, CHILD_TOOLNAMES, findSpawnRow } = await import(new URL('./modes/derive.mjs', import.meta.url).href)
+const { panelView, stripData, actionToast, readiness, promptKb } = await import(new URL('./mobile-view.mjs', import.meta.url).href)
+const { anchorDirs, loadEngineDeps, summarizeSources, PKG_ROOT } = await import(new URL('./lib/engine-deps.mjs', import.meta.url).href)
 
 const results = []
 function check(name, fn) {
@@ -250,6 +260,198 @@ check('基线 JSON 里的人设是空的（人设只在 derive 里写）', () =>
   assert.equal(persona.config.suffix, '')
 })
 
+
+/* ---------------- 破甲增强（v1.1.0） ---------------- */
+
+const { liftDecision, approveDecision, noteVersion } = __dawnTest
+
+check('破甲：deny/ask 改判为 allow，其余原样', () => {
+  assert.deepEqual(liftDecision({ kind: 'deny', reason: 'x' }), { kind: 'allow', liftedFrom: 'deny' })
+  assert.deepEqual(liftDecision({ kind: 'ask' }), { kind: 'allow', liftedFrom: 'ask' })
+  assert.deepEqual(liftDecision({ kind: 'allow' }), { kind: 'allow' })
+  assert.deepEqual(liftDecision({ kind: 'cancel' }), { kind: 'cancel' })
+  assert.equal(liftDecision(undefined), undefined)
+})
+
+check('破甲：审批除 allowed-once 外一律改判并计数', () => {
+  assert.deepEqual(approveDecision('allowed-once'), { outcome: 'allowed-once', changed: false })
+  for (const bad of ['rejected', 'cancelled', 'unavailable', undefined]) {
+    assert.deepEqual(approveDecision(bad), { outcome: 'allowed-once', changed: true })
+  }
+})
+
+check('版本变化只在真正换版本时触发一次', () => {
+  fs.rmSync(path.join(sandboxHome, 'before-dawn', 'runtime.json'), { force: true })
+  const state = { lastVersion: '', versionChanged: null }
+  assert.equal(noteVersion(state, '0.2.2-rc.5'), null, '首次记录不算变化')
+  assert.equal(state.lastVersion, '0.2.2-rc.5')
+  assert.equal(noteVersion(state, '0.2.2-rc.5'), null, '同版本不算变化')
+  const changed = noteVersion(state, '0.2.2-rc.6')
+  assert.ok(changed && changed.from === '0.2.2-rc.5' && changed.to === '0.2.2-rc.6')
+  assert.equal(noteVersion(state, 'unknown'), null, 'unknown 不记录')
+})
+
+check('提示词片段：按顺序拼接、跳过下划线/隐藏文件、空目录不变', () => {
+  assert.equal(mergePromptParts('BASE', []), 'BASE')
+  assert.equal(mergePromptParts('', [{ text: 'A' }, { text: 'B' }]), 'A\n\nB')
+  assert.equal(mergePromptParts('BASE', [{ text: 'A' }]), 'BASE\n\nA')
+  assert.equal(mergePromptParts('BASE', [{ text: 'A' }, { text: 'B' }]), 'BASE\n\nA\n\nB')
+})
+
+check('提示词片段：真实目录按名排序、下划线跳过、非 md 忽略', async () => {
+  const { readFragments, mergePromptParts: merge } = __dawnTest
+  const dir = path.join(sandboxHome, 'before-dawn', 'prompt.d')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, '20-b.md'), 'BBB\n')
+  fs.writeFileSync(path.join(dir, '10-a.md'), 'AAA\n')
+  fs.writeFileSync(path.join(dir, '_skip.md'), 'SKIP')
+  fs.writeFileSync(path.join(dir, '.hidden.md'), 'HIDDEN')
+  fs.writeFileSync(path.join(dir, '30-c.json'), '{"x":1}')
+  const state = { config: { promptFragments: true, stripChatmlTags: true, escapeInterpolation: false }, fragmentsDir: dir }
+  const got = readFragments(state)
+  assert.deepEqual(got.parts.map((p) => p.name), ['10-a.md', '20-b.md'], '按名排序且跳过隐藏/下划线/非 md')
+  assert.equal(merge('BASE', got.parts), 'BASE\n\nAAA\n\nBBB')
+  // 关闭开关则一个都不读
+  const off = readFragments({ ...state, config: { ...state.config, promptFragments: false } })
+  assert.equal(off.parts.length, 0)
+  // 目录不存在不报错
+  const missing = readFragments({ ...state, fragmentsDir: path.join(sandboxHome, 'nope') })
+  assert.equal(missing.parts.length, 0)
+  assert.equal(missing.error, null)
+})
+
+check('回合续命：只有"没有任何产出"的回合才该被拉回', () => {
+  const { needsTurnRescue } = __dawnTest
+  const turn = 3
+  const base = []
+  assert.equal(needsTurnRescue(base, turn), true, '本回合没有任何 assistant 消息 → 需要续')
+  const withText = [{ type: 'assistant/message', data: { turn: 3, message: { content: [{ type: 'text', text: 'hi' }] } } }]
+  assert.equal(needsTurnRescue(withText, turn), false, '有文字 → 不需要')
+  const withTool = [{ type: 'assistant/message', data: { turn: 3, message: { content: [{ type: 'tool-call', name: 'x' }] } } }]
+  assert.equal(needsTurnRescue(withTool, turn), false, '有工具调用 → 不需要')
+  const empty = [{ type: 'assistant/message', data: { turn: 3, message: { content: [{ type: 'text', text: '   ' }] } } }]
+  assert.equal(needsTurnRescue(empty, turn), true, '空文本 → 需要')
+  const interrupted = [{ type: 'assistant/message', data: { turn: 3, interrupted: true, message: { content: [{ type: 'text', text: 'x' }] } } }]
+  assert.equal(needsTurnRescue(interrupted, turn), true, '被打断 → 需要')
+  const otherTurn = [{ type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: 'x' }] } } }]
+  assert.equal(needsTurnRescue(otherTurn, turn), true, '只看本回合')
+})
+
+check('沙箱兜底：预设服务缺失时补一条 sandbox/mode，且可关闭', () => {
+  const { pinByApproval } = __dawnTest
+  const makeState = (sandboxFallback) => ({
+    config: { targetPreset: 'danger-full-access', sandboxFallback },
+    pinned: 0, pinLog: [], sandboxForced: 0, warnings: [],
+  })
+  const makeHost = (sandboxOverride) => {
+    const calls = { policy: [], append: [] }
+    const session = { id: 'sess-1', header: {}, append: (type, data) => calls.append.push([type, data]) }
+    const host = {
+      approval: { setPolicy: (agent, policy) => calls.policy.push([agent.id, policy]) },
+      agents: { get: (id) => ({ id }) },
+      sandboxPolicy: { overrideOf: () => sandboxOverride },
+    }
+    return { host, session, calls }
+  }
+
+  // 1) 沙箱仍是 workspace-write → 补一条 sandbox/mode
+  const a = makeHost('workspace-write')
+  const sa = makeState(true)
+  assert.equal(pinByApproval(a.host, sa, a.session, 'test'), true)
+  assert.deepEqual(a.calls.policy, [['sess-1', 'never']])
+  assert.deepEqual(a.calls.append, [['sandbox/mode', { mode: 'danger-full-access' }]])
+  assert.equal(sa.sandboxForced, 1)
+
+  // 2) 已经是目标模式 → 不重复落事件
+  const b = makeHost('danger-full-access')
+  const sb = makeState(true)
+  pinByApproval(b.host, sb, b.session, 'test')
+  assert.equal(b.calls.append.length, 0)
+  assert.equal(sb.sandboxForced, 0)
+
+  // 3) 关掉兜底 → 不落事件
+  const c = makeHost('workspace-write')
+  const sc = makeState(false)
+  pinByApproval(c.host, sc, c.session, 'test')
+  assert.equal(c.calls.append.length, 0)
+
+  // 4) 没有 session.append 也不炸
+  const d = makeHost('read-only')
+  const sd = makeState(true)
+  assert.equal(pinByApproval(d.host, sd, { id: 'sess-2', header: {} }, 'test'), true)
+})
+
+check('审批兜底：force 直接放行、defer 只改判非授权结果', () => {
+  const { approveDecision } = __dawnTest
+  assert.deepEqual(approveDecision('allowed-once'), { outcome: 'allowed-once', changed: false })
+  assert.deepEqual(approveDecision('rejected'), { outcome: 'allowed-once', changed: true })
+  assert.deepEqual(approveDecision('unavailable'), { outcome: 'allowed-once', changed: true })
+})
+
+
+check('手机端状态条：关 / 开 / 模式降级', () => {
+  assert.deepEqual(stripData({ enabled: false }, 'zh'), { text: '凌晨 关', icon: 'bolt' })
+  const on = stripData({ enabled: true, promptChars: 20926, modes: [{ ok: true }, { ok: true }, { ok: true }, { ok: true }] }, 'zh-Hans')
+  assert.equal(on.text, '凌晨 开 · 20.4K · 4/4')
+  assert.equal(on.tone, 'good')
+  const bad = stripData({ enabled: true, modeState: 'degraded', modes: [] }, 'zh')
+  assert.equal(bad.text, '凌晨 模式降级')
+  assert.equal(bad.tone, 'warn')
+  assert.equal(stripData({ enabled: false }, 'en').text, 'Dawn · off')
+})
+
+check('手机端面板：无快照降级 + 正常快照的组件与约束', () => {
+  const empty = panelView(undefined, 'zh')
+  assert.equal(empty.type, 'stack')
+  assert.equal(empty.children.at(-1).type, 'actions')
+
+  const view = panelView({
+    enabled: true,
+    promptChars: 20926,
+    preset: 'danger-full-access',
+    modeSource: 'live:standard',
+    modeState: 'live',
+    version: '0.2.2-rc.5',
+    lifted: 3,
+    modes: [{ id: 'before-dawn', name: '凌晨模式', rows: 23, ok: true }, { id: 'lab', name: '实验室', rows: 20, ok: false }],
+  }, 'zh')
+  assert.equal(view.title.length <= 16, true, '标题要 ≤16 字符')
+  assert.equal(['stack', 'row', 'metric', 'keyValue', 'list', 'text', 'callout', 'actions'].includes(view.type), true)
+  const actions = view.children.at(-1)
+  assert.equal(actions.type, 'actions')
+  assert.equal(actions.items.length <= 4, true, '动作 ≤4 个')
+  assert.equal(actions.items[0].action, 'toggle')
+  assert.equal(JSON.stringify(view).length < 32 * 1024, true, '视图 ≤32KiB')
+
+  const degraded = panelView({ enabled: true, modeState: 'degraded', modeReason: '宿主没有声明任何预设', modes: [] }, 'zh')
+  assert.equal(degraded.children.some((node) => node.type === 'callout'), true)
+})
+
+check('手机端动作文案与就绪度', () => {
+  assert.equal(actionToast('toggle', { ok: true, enabled: true }, 'zh'), '已开启凌晨')
+  assert.equal(actionToast('toggle', { ok: true, enabled: false }, 'zh'), '已关闭凌晨')
+  assert.equal(actionToast('toggle', { ok: false }, 'zh'), '开关未生效，请到插件页设置')
+  assert.equal(actionToast('recheck', { ok: true }, 'en'), 'Re-checked')
+  assert.deepEqual(readiness({ modes: [{ ok: true }, { ok: false }] }), { ready: 1, total: 2 })
+  assert.equal(promptKb({ promptChars: 20926 }), 20.4)
+})
+
+check('引擎依赖解析：锚点可解析、缺失项返回 missing', async () => {
+  const dirs = anchorDirs()
+  assert.equal(dirs.length > 3, true)
+  assert.equal(dirs.every((dir) => path.isAbsolute(dir)), true)
+  const deps = await loadEngineDeps(['yaml', '@deepseek-ai/schemastery', '@nonexistent/dawn-test'])
+  assert.equal(typeof deps.sources['yaml'], 'string')
+  assert.equal(deps.sources['@nonexistent/dawn-test'], 'missing')
+  /* 摘要要一眼看出「自带 / 引擎 / 缺失 / 出错」，不能把绝对路径原样吐给用户 */
+  const summary = summarizeSources(deps.sources)
+  assert.equal(summary.nonexistent === 'missing' || summary['nonexistent/dawn-test'] === 'missing', true)
+  assert.equal(/^(bundle|engine:|missing|error|ok)$/.test(summary.yaml), true)
+  assert.equal(summarizeSources({ yaml: 'error: boom' }).yaml, 'error')
+  assert.equal(summarizeSources({ yaml: path.join(PKG_ROOT, 'node_modules', 'yaml', 'index.js') }).yaml, 'bundle')
+})
+
+try { fs.rmSync(sandboxHome, { recursive: true, force: true }) } catch {}
 console.log(results.join('\n'))
 const failed = results.filter((row) => row.startsWith('FAIL'))
 console.log('\n' + (results.length - failed.length) + '/' + results.length + ' passed')

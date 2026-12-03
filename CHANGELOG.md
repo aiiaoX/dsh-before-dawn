@@ -1,4 +1,36 @@
+## 1.4.0 — 手机端（DSH Go）适配
+
+- 新增 `dshGo` 清单 v1：输入框胶囊「凌晨」一键开关、状态条 `凌晨 开 · 20.4K · 4/4`、原生面板（开关 / 提示词大小 / 权限预设 / 四个模式 / 版本 / 重新检测）。
+- 原生半身只在 `ctx.inject(['dshGo'])` 命中时注册；桌面网页版、headless、SSH 行为不变。
+- 引擎依赖改为按锚点解析（插件自身 → `$DSH_HOME` → 各 profile → `/opt/dsh` → 引擎目录 → cwd）：
+  缺 `@deepseek-ai/schemastery` 时不导出 `Config`，缺 `yaml` 时模式回落静态快照，插件都能正常加载。
+- 状态接口新增 `engineDeps` 字段，一眼看出两个依赖解析到了哪里、有没有缺失。
+- 自测 31 → 35 条（状态条/面板/动作文案/依赖解析）。
+
 # 变更记录
+
+## 1.3.0 — 破甲再增强（回合续命 / 沙箱兜底 / 审批 force）
+
+- 回合续命：新增 `turnContinue`，在 `agent/turn-stopping` 里判断「本回合没有任何产出」并用 `agent.steer` 把回合拉回运行态；确定性触发，不依赖 idle 轮询。
+- 沙箱兜底：新增 `sandboxFallback`，权限预设服务不可用时除了把审批设为 `never`，再直接落一条 `sandbox/mode` 事件把会话沙箱顶到目标模式。
+- 审批策略：新增 `approveMode`（`defer` 先问下游再改判 / `force` 直接返回 `allowed-once`）。
+- 新增 `dawn_turn_probe`：派发合成的 `agent/turn-stopping` 验证续命链路（不发起真实请求）。
+- 状态面板新增「回合续命 / 沙箱兜底 / 审批模式」与对应计数；自测 28 → 31 条。
+
+## 1.2.0 — 提示词可扩展（片段目录）
+
+- 新增片段目录：`~/.dsh/before-dawn/prompt.d/*.md`（也可用配置 `promptFragmentsDir` 指向别处），按文件名排序拼到主提示词之后。
+- 以 `_` 或 `.` 开头的文件不参与拼接，`.json` 等非 md/txt 忽略；目录不存在不报错。
+- 新增字符预算 `promptMaxChars`（默认 60000）：超出只在状态里标红并给一条告警，不截断正文。
+- `dawn_prompt` 新增 `action=fragments`；命令行新增 `/dawn fragments`；状态接口新增 `prompt.fragments` / `fragmentsChars` / `overBudget`。
+
+## 1.1.0 — 破甲增强与版本自适应
+
+- 新增「工具放行」：其他插件对工具调用的 deny / ask 会被改判为 allow（宿主 guard 仍在 allow 之后执行，这一层绕不过）。
+- 新增「审批兜底」：审批结果除 allowed-once 外一律改判为 allowed-once。
+- 全权限钉住扩展到子会话与恢复的会话；没有 permissionPresets 的宿主版本自动回落到 approval.setPolicy。
+- 版本变化时自动重跑能力探测，并在状态里标注 from → to。
+- 状态接口与面板新增「破甲增强」一行（已放行 / 已接管次数）。
 
 ## 1.0.0 — 首个版本
 

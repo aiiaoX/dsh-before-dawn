@@ -1,7 +1,7 @@
 {
   "name": "@aiiao/dsh-before-dawn",
-  "version": "1.0.0",
-  "description": "把操作者提示词注入每个会话，为新会话钉住全权限预设，回合异常时自动重试与续跑，并提供四个 agent preset 工作模式与能力自检；全部走 Cordis 官方扩展点，不改宿主文件。",
+  "version": "1.4.0",
+  "description": "把操作者提示词注入每个会话，为新会话钉住全权限预设，回合异常时自动重试与续跑，并提供四个 agent preset 工作模式与能力自检；全部走 Cordis 官方扩展点，不改宿主文件。桌面走网页徽标，DSH Go 走原生状态条与面板。",
   "private": true,
   "license": "MIT",
   "author": {
@@ -33,7 +33,9 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./mobile": "./mobile.js",
+    "./mobile-view": "./mobile-view.mjs"
   },
   "files": [
     "lib",
@@ -49,7 +51,9 @@
     "CHANGELOG.md",
     "selftest.mjs",
     "modes",
-    "tools"
+    "tools",
+    "mobile.js",
+    "mobile-view.mjs"
   ],
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.5",
@@ -64,6 +68,47 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "凌晨",
+      "en": "Before Dawn"
+    },
+    "icon": "bolt",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "toggle",
+          "label": {
+            "zh": "凌晨",
+            "en": "Dawn"
+          },
+          "icon": "bolt"
+        }
+      ],
+      "composer.strip": [
+        {
+          "id": "status",
+          "icon": "bolt",
+          "panel": "dawn"
+        }
+      ],
+      "panels": [
+        {
+          "id": "dawn",
+          "title": {
+            "zh": "凌晨",
+            "en": "Before Dawn"
+          },
+          "icon": "bolt",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
       ]
     }
   }

@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
 
     const ROUTE = '/before-dawn/status/json';
     const ROUTE_SET = '/before-dawn/status/config';
-    const CLIENT_REV = '1.0.0';
+    const CLIENT_REV = '1.4.0';
     const NS = 'before-dawn-status';
     const SIDEBAR_ORDER = 500;
     const PLACEMENT_MARGIN = 8;

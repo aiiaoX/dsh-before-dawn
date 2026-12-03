@@ -225,9 +225,13 @@ if (!status) {
   const bad = modes.filter((m) => !m.ok);
   add(bad.length === 0 && modes.length > 0 ? 'ok' : modes.length ? 'warn' : 'warn', '工作模式', modes.length ? `${modes.length - bad.length}/${modes.length} 正常${bad.length ? '，失败：' + bad.map((m) => `${m.id}(${m.error})`).join(', ') : ''}` : '未注册');
   const caps = status.caps || {};
+  // compaction 只是可选增强（用来做上下文自救），本机没装压缩服务属正常
+  const OPTIONAL_CAPS = new Set(['compaction']);
   const capBad = Object.entries(caps).filter(([, v]) => v === false).map(([k]) => k);
+  const capMissingRequired = capBad.filter((k) => !OPTIONAL_CAPS.has(k));
   const capTotal = Object.keys(caps).length;
-  add(capBad.length ? 'warn' : capTotal ? 'ok' : 'warn', '扩展点', capTotal ? `${capTotal - capBad.length}/${capTotal} 可用${capBad.length ? '，缺失：' + capBad.join(', ') : ''}` : '状态里没有 caps 字段');
+  const capNote = capBad.length ? '，缺失：' + capBad.join(', ') + (capMissingRequired.length ? '' : '（均为可选）') : '';
+  add(capMissingRequired.length ? 'warn' : capTotal ? 'ok' : 'warn', '扩展点', capTotal ? `${capTotal - capBad.length}/${capTotal} 可用${capNote}` : '状态里没有 caps 字段');
   const w = status.warnings || [];
   add(w.length ? 'warn' : 'ok', '插件警告', w.length ? w.join(' | ') : '无');
 }
