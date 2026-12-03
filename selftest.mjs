@@ -427,6 +427,29 @@ check('手机端面板：无快照降级 + 正常快照的组件与约束', () =
   assert.equal(degraded.children.some((node) => node.type === 'callout'), true)
 })
 
+check('包内正文已内置；占位模板会被自动替换', async () => {
+  const seedPath = path.join(ROOT, 'prompt', 'seed.md')
+  const seed = fs.readFileSync(seedPath, 'utf8')
+  assert.equal(seed.length > 20000, true)
+  assert.equal(seed.includes('把这段文字换成你自己的提示词'), false)
+  const mod = await import('file:///' + path.join(ROOT, 'index.js').replace(/\\/g, '/').replace(/^\//, ''))
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dawn-up-'))
+  try {
+    const file = path.join(dir, 'inject.md')
+    fs.writeFileSync(file, '把这段文字换成你自己的提示词即可。', 'utf8')
+    const fake = { config: { stripChatmlTags: true, escapeInterpolation: false }, prompt: { path: file, source: 'file' }, warnings: [] }
+    const ok = mod.__dawnTest.upgradePlaceholder(fake)
+    assert.equal(ok, true)
+    const after = fs.readFileSync(file, 'utf8')
+    assert.equal(after.length > 20000, true)
+    assert.equal(fake.prompt.source, 'upgraded:bundle')
+    const again = mod.__dawnTest.upgradePlaceholder(fake)
+    assert.equal(again, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 check('手机端状态条读的是字符数，不再恒为 0K', async () => {
   const { stripData, panelView } = await import('file:///' + path.join(ROOT, 'mobile-view.mjs').replace(/\\/g, '/').replace(/^\//, ''))
   const snap = (chars) => ({ enabled: true, promptChars: chars, promptBytes: chars + 100, promptPath: '/x/inject.md', modes: [{ id: 'before-dawn', ok: true }], modeState: 'live' })

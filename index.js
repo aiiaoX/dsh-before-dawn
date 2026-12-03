@@ -423,6 +423,37 @@ function readBundledSeed(state) {
   }
 }
 
+/**
+ * 旧版本装过、但盘里还是占位模板（或空文件）时，用包内正文把它换掉。
+ * 这样"升级插件"就等于"把提示词一并更新"，不需要手动 import。
+ */
+function upgradePlaceholder(state) {
+  const seedPath = path.join(PKG_DIR, 'prompt', 'seed.md')
+  let seedRaw = ''
+  try {
+    if (!fs.existsSync(seedPath)) return false
+    seedRaw = fs.readFileSync(seedPath, 'utf8')
+  } catch {
+    return false
+  }
+  const seedClean = sanitizePrompt(seedRaw, state.config)
+  if (!seedClean.trim() || seedClean.includes(PLACEHOLDER_MARKER)) return false
+  const file = state.prompt.path
+  try {
+    if (!fs.existsSync(file)) return false
+    const current = sanitizePrompt(fs.readFileSync(file, 'utf8'), state.config)
+    if (current.trim() && !current.includes(PLACEHOLDER_MARKER)) return false
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, seedRaw, 'utf8')
+    state.prompt.source = 'upgraded:bundle'
+    console.log(PREFIX, 'prompt upgraded from bundle:', file)
+    return true
+  } catch (error) {
+    state.warnings.push('提示词占位模板替换失败: ' + errText(error))
+    return false
+  }
+}
+
 function ensurePromptFile(state) {
   const file = state.prompt.path
   try {
@@ -2418,6 +2449,7 @@ export function apply(ctx, rawConfig) {
   const state = createState(config)
   const seeded = ensurePromptFile(state)
   if (seeded.created) state.prompt.source = 'seeded:' + seeded.source
+  upgradePlaceholder(state)
   refreshPrompt(state, { force: true })
   const runtimeVersion = detectRuntimeVersion().version
   state.runtimeVersion = runtimeVersion
@@ -2445,6 +2477,7 @@ export const __dawnTest = {
   approveDecision,
   pinByApproval,
   noteVersion,
+  upgradePlaceholder,
   probeRetry,
   sanitizePrompt,
   escapeInterpolation,
