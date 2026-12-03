@@ -374,6 +374,7 @@ function refreshPrompt(state, options) {
       ...state.prompt,
       key,
       text,
+      chars: text.length,
       parts: fragments.parts.map((part) => ({ name: part.name, chars: part.chars, bytes: part.bytes })),
       bytes: Buffer.byteLength(text, 'utf8'),
       rawBytes: Buffer.byteLength(raw, 'utf8'),
@@ -391,9 +392,35 @@ function refreshPrompt(state, options) {
     }
     state.assemblyCache = null
   } catch (error) {
-    state.prompt = { ...state.prompt, key: null, text: '', bytes: 0, error: errText(error), placeholder: true }
+    // 兜底：提示词文件读不到（没权限、路径不对、被删）时，用包内正文兜住，
+    // 避免"装上了但注入 0 字符"这种看起来像空壳的状态。
+    const bundled = readBundledSeed(state)
+    const text = bundled ? mergePromptParts(bundled, readFragments(state).parts) : ''
+    state.prompt = {
+      ...state.prompt,
+      key: null,
+      text,
+      chars: text.length,
+      bytes: Buffer.byteLength(text, 'utf8'),
+      sha: text ? sha256(text) : '',
+      error: errText(error),
+      placeholder: text.includes(PLACEHOLDER_MARKER) || text.trim() === '',
+      source: bundled ? 'fallback:bundle' : 'missing',
+      loadedAt: Date.now(),
+    }
+    state.assemblyCache = null
   }
   return state.prompt
+}
+
+function readBundledSeed(state) {
+  try {
+    const bundled = path.join(PKG_DIR, 'prompt', 'seed.md')
+    if (!fs.existsSync(bundled)) return ''
+    return sanitizePrompt(fs.readFileSync(bundled, 'utf8'), state.config)
+  } catch {
+    return ''
+  }
 }
 
 function ensurePromptFile(state) {
@@ -2176,7 +2203,7 @@ function notifyMobile(state) {
 function mobileSnapshot(state) {
   return {
     enabled: state.config.enabled === true,
-    promptChars: state.prompt.chars || 0,
+    promptChars: state.prompt.chars || (state.prompt.text ? state.prompt.text.length : 0),
     promptBytes: state.prompt.bytes || 0,
     promptPath: state.prompt.path,
     promptSource: state.prompt.source || '',

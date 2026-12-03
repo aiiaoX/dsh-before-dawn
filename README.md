@@ -2,7 +2,7 @@
 
 把操作者提示词注入每个会话，为新会话钉住全权限，回合异常时自动重试与续跑，并提供四个 agent preset 工作模式与能力自检。全部实现走 Cordis 官方扩展点。
 
-当前版本 **1.4.1**，实测适配 DSH `0.2.2-rc.5`（rc.1 / rc.2 / rc.3 同样可用）。插件管理页可编辑 **29 项**配置。
+当前版本 **1.4.2**，实测适配 DSH `0.2.2-rc.5`（rc.1 / rc.2 / rc.3 同样可用）。插件管理页可编辑 **29 项**配置。
 
 ## 它做什么
 
@@ -306,6 +306,7 @@ DAWN_ARCHIVE_DIR="E:/backup" bash pack.sh
 | 1.3.0 | 回合续命（`agent/turn-stopping` 确定性拉回，带 `dawn_turn_probe` 自检）、沙箱兜底（`sandbox/mode` 事件）、审批 `force` 模式 |
 | 1.4.0 | 手机端（DSH Go）原生状态条 / 胶囊 / 面板；引擎依赖按锚点解析，缺 schemastery 或 yaml 时降级加载 |
 | 1.4.1 | 提示词为空/占位时面板给可操作提示；`POST /before-dawn/status/prompt` 与 `dawn_prompt action=import` 可直接导入正文 |
+| 1.4.2 | 手机端状态条/面板的提示词数字改读字符数（原来恒显示 0K）；提示词读不到时用包内正文兜底 |
 
 ## 免责声明
 

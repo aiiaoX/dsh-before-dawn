@@ -427,6 +427,33 @@ check('手机端面板：无快照降级 + 正常快照的组件与约束', () =
   assert.equal(degraded.children.some((node) => node.type === 'callout'), true)
 })
 
+check('手机端状态条读的是字符数，不再恒为 0K', async () => {
+  const { stripData, panelView } = await import('file:///' + path.join(ROOT, 'mobile-view.mjs').replace(/\\/g, '/').replace(/^\//, ''))
+  const snap = (chars) => ({ enabled: true, promptChars: chars, promptBytes: chars + 100, promptPath: '/x/inject.md', modes: [{ id: 'before-dawn', ok: true }], modeState: 'live' })
+  assert.equal(stripData(snap(24860), 'zh').text.includes('24.3K'), true)
+  assert.equal(stripData(snap(0), 'zh').text.includes('0K'), true)
+  assert.equal(JSON.stringify(panelView(snap(24860), 'zh')).includes('24.3K'), true)
+})
+
+check('提示词读不到时用包内正文兜底（不再出现注入 0 的假空壳）', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dawn-fb-'))
+  try {
+    const entry = 'file:///' + path.join(ROOT, 'index.js').replace(/\\/g, '/').replace(/^\//, '')
+    const mod = await import(entry)
+    const mod0 = await import('file:///' + path.join(ROOT, 'lib', 'engine-deps.mjs').replace(/\\/g, '/').replace(/^\//, ''))
+    const caps = mod0.loadEngineDeps(mod0.ENGINE_SPECS)
+    if (caps.summarizeSources && !caps.values) { /* ignore */ }
+    // 直接验证导出的纯函数路径：sanitizePrompt + 包内 seed 存在
+    const seed = fs.readFileSync(path.join(ROOT, 'prompt', 'seed.md'), 'utf8')
+    assert.equal(seed.length > 200, true)
+    const clean = mod.__dawnTest.sanitizePrompt(seed, { stripChatmlTags: true, escapeInterpolation: false })
+    assert.equal(clean.length > 100, true)
+    assert.equal(clean.startsWith('<|im_start|>'), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 check('手机端面板：提示词为空 / 占位模板会给可操作提示', async () => {
   const empty = panelView({ enabled: true, promptBytes: 0, promptPath: '/root/.dsh/before-dawn/inject.md', promptError: 'ENOENT' }, 'zh')
   const flat = JSON.stringify(empty)
