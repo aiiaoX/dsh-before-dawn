@@ -49,6 +49,9 @@ const ORDER_HEAD = -100000
 const ORDER_TAIL = 10150
 const PRESET_FULL = 'danger-full-access'
 
+/* 包内种子模板里的这句话一旦出现在生效提示词里，说明用户还没写入自己的内容。 */
+const PLACEHOLDER_MARKER = '把这段文字换成你自己的提示词'
+
 
 const DEFAULTS = {
   enabled: true,
@@ -377,6 +380,8 @@ function refreshPrompt(state, options) {
       mtime: stat.mtimeMs,
       sha: sha256(text),
       error: null,
+      placeholder: text.includes(PLACEHOLDER_MARKER) || text.trim() === '',
+      source: state.prompt.source || 'file',
       loadedAt: Date.now(),
     }
     const budget = state.config.promptMaxChars
@@ -386,7 +391,7 @@ function refreshPrompt(state, options) {
     }
     state.assemblyCache = null
   } catch (error) {
-    state.prompt = { ...state.prompt, key: null, text: '', bytes: 0, error: errText(error) }
+    state.prompt = { ...state.prompt, key: null, text: '', bytes: 0, error: errText(error), placeholder: true }
   }
   return state.prompt
 }
@@ -1718,9 +1723,10 @@ function installTools(ctx, state) {
           type: 'object',
           additionalProperties: false,
           properties: {
-            action: { type: 'string', enum: ['read', 'path', 'set', 'append', 'reload', 'fragments'], description: '操作类型；fragments 列出片段目录与文件' },
+            action: { type: 'string', enum: ['read', 'path', 'set', 'append', 'reload', 'fragments', 'import'], description: '操作类型；fragments 列出片段目录与文件；import 从 path 指定的文件导入' },
             text: { type: 'string', description: 'set/append 时写入的正文' },
             chars: { type: 'number', description: 'read 时返回的字符数上限' },
+            path: { type: 'string', description: 'import 时的来源文件（可传 /sdcard/Download/xxx.md 这类路径）' },
           },
           required: ['action'],
         },
@@ -1739,6 +1745,23 @@ function installTools(ctx, state) {
               ? parts.map((part) => '  ' + part.name + '  ' + part.chars + ' 字符').join('\n')
               : '  （目录为空或不存在）'
             return { text: '片段目录: ' + dir + '\n启用: ' + (state.config.promptFragments ? 'on' : 'off') + '\n' + list }
+          }
+          if (action === 'import') {
+            const from = String(args?.path || '').trim()
+            if (!from) return { text: '缺少 path 参数（要从哪个文件导入）' }
+            try {
+              if (!fs.existsSync(from)) return { text: '来源文件不存在: ' + from }
+              const body = fs.readFileSync(from, 'utf8')
+              if (!body.trim()) return { text: '来源文件是空的: ' + from }
+              fs.mkdirSync(path.dirname(file), { recursive: true })
+              fs.writeFileSync(file, body, 'utf8')
+              state.prompt.source = 'imported:' + from
+              const loaded = refreshPrompt(state, { force: true })
+              notifyMobile(state)
+              return { text: '已导入: ' + from + ' → ' + file + '\n生效: ' + kb(loaded.bytes) + ' / ' + loaded.bytes + ' 字符  sha=' + String(loaded.sha || '').slice(0, 12) }
+            } catch (error) {
+              return { text: '导入失败: ' + errText(error) }
+            }
           }
           if (action === 'reload') {
             const loaded = refreshPrompt(state, { force: true })
@@ -2155,6 +2178,10 @@ function mobileSnapshot(state) {
     enabled: state.config.enabled === true,
     promptChars: state.prompt.chars || 0,
     promptBytes: state.prompt.bytes || 0,
+    promptPath: state.prompt.path,
+    promptSource: state.prompt.source || '',
+    promptError: state.prompt.error || '',
+    promptPlaceholder: state.prompt.placeholder === true,
     preset: state.config.targetPreset,
     lifted: state.lifted || 0,
     gateCalls: state.gateCalls || 0,
@@ -2206,7 +2233,8 @@ function installStatusRoute(ctx, state) {
           const pathname = url.pathname.replace(/\/+$/, '')
           const isDiag = pathname === target + '/diag'
           const isConfig = pathname === target + '/config'
-          if (pathname !== target && pathname !== target + '/json' && !isConfig && !isDiag) {
+          const isPrompt = pathname === target + '/prompt'
+          if (pathname !== target && pathname !== target + '/json' && !isConfig && !isDiag && !isPrompt) {
             sendJson(response, 404, { ok: false, error: 'not-found' })
             return
           }
@@ -2226,6 +2254,49 @@ function installStatusRoute(ctx, state) {
             state.diag = { at: new Date().toISOString(), data: body }
             console.log(PREFIX, 'client diag received:', JSON.stringify(body).slice(0, 1200))
             sendJson(response, 200, { ok: true })
+            return
+          }
+          if (isPrompt) {
+            if (method !== 'POST') {
+              sendJson(response, 405, { ok: false, error: 'method-not-allowed' })
+              return
+            }
+            let body = {}
+            try {
+              body = await readJsonBody(request)
+            } catch (error) {
+              sendJson(response, 400, { ok: false, error: 'bad-json: ' + errText(error) })
+              return
+            }
+            const file = state.prompt.path
+            try {
+              if (typeof body.text === 'string') {
+                if (!body.text.trim()) throw new Error('text 是空的')
+                fs.mkdirSync(path.dirname(file), { recursive: true })
+                fs.writeFileSync(file, body.text, 'utf8')
+                state.prompt.source = 'http:text'
+              } else if (typeof body.path === 'string') {
+                if (!fs.existsSync(body.path)) throw new Error('来源文件不存在: ' + body.path)
+                const raw = fs.readFileSync(body.path, 'utf8')
+                if (!raw.trim()) throw new Error('来源文件是空的')
+                fs.mkdirSync(path.dirname(file), { recursive: true })
+                fs.writeFileSync(file, raw, 'utf8')
+                state.prompt.source = 'imported:' + body.path
+              } else {
+                throw new Error('需要 text 或 path 之一')
+              }
+              const loaded = refreshPrompt(state, { force: true })
+              notifyMobile(state)
+              sendJson(response, 200, {
+                ok: true,
+                chars: loaded.bytes,
+                sha: String(loaded.sha || '').slice(0, 12),
+                source: state.prompt.source,
+                placeholder: loaded.placeholder === true,
+              })
+            } catch (error) {
+              sendJson(response, 400, { ok: false, error: errText(error) })
+            }
             return
           }
           if (isConfig) {

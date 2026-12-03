@@ -427,6 +427,17 @@ check('手机端面板：无快照降级 + 正常快照的组件与约束', () =
   assert.equal(degraded.children.some((node) => node.type === 'callout'), true)
 })
 
+check('手机端面板：提示词为空 / 占位模板会给可操作提示', async () => {
+  const empty = panelView({ enabled: true, promptBytes: 0, promptPath: '/root/.dsh/before-dawn/inject.md', promptError: 'ENOENT' }, 'zh')
+  const flat = JSON.stringify(empty)
+  assert.equal(flat.includes('提示词是空的'), true)
+  assert.equal(flat.includes('/root/.dsh/before-dawn/inject.md'), true)
+  const placeholder = panelView({ enabled: true, promptBytes: 713, promptPath: '/x/inject.md', promptPlaceholder: true }, 'zh')
+  assert.equal(JSON.stringify(placeholder).includes('占位模板'), true)
+  const good = panelView({ enabled: true, promptBytes: 20926, promptPath: '/x/inject.md', modes: [], modeState: 'live' }, 'zh')
+  assert.equal(JSON.stringify(good).includes('提示词是空的'), false)
+})
+
 check('手机端动作文案与就绪度', () => {
   assert.equal(actionToast('toggle', { ok: true, enabled: true }, 'zh'), '已开启凌晨')
   assert.equal(actionToast('toggle', { ok: true, enabled: false }, 'zh'), '已关闭凌晨')

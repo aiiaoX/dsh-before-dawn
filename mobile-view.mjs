@@ -148,6 +148,27 @@ export function panelView(snapshot, locale) {
     },
   ]
 
+  const promptBytes = Number(snapshot.promptBytes || 0)
+  const promptPath = String(snapshot.promptPath || '')
+  if (promptBytes === 0) {
+    const because = String(snapshot.promptError || '').slice(0, 80)
+    children.push({
+      type: 'callout',
+      tone: 'error',
+      text: (en
+        ? `No prompt loaded. Put your text at ${promptPath} then tap recheck.`
+        : `提示词是空的。把正文写到 ${promptPath} 再点重新检测。`) + (because ? (en ? ` (${because})` : `（${because}）`) : ''),
+    })
+  } else if (snapshot.promptPlaceholder === true) {
+    children.push({
+      type: 'callout',
+      tone: 'warn',
+      text: en
+        ? 'Still the bundled placeholder. Replace it with your own text — the switch alone does nothing.'
+        : '还是包内占位模板，只有开关没有内容。把正文写进这个文件再点重新检测。',
+    })
+  }
+
   if (snapshot.modeState === 'degraded' || snapshot.modeState === 'failed') {
     const reason = String(snapshot.modeReason || snapshot.modeSource || '')
     children.push({ type: 'callout', tone: 'warn', text: w.degraded(reason).slice(0, 200) })
