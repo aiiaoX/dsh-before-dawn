@@ -52,6 +52,19 @@ const PRESET_FULL = 'danger-full-access'
 /* 包内种子模板里的这句话一旦出现在生效提示词里，说明用户还没写入自己的内容。 */
 const PLACEHOLDER_MARKER = '把这段文字换成你自己的提示词'
 
+let SEED_HISTORY_CACHE = null
+function seedHistoryHashes() {
+  if (SEED_HISTORY_CACHE) return SEED_HISTORY_CACHE
+  SEED_HISTORY_CACHE = new Set()
+  try {
+    const raw = fs.readFileSync(path.join(PKG_DIR, 'prompt', 'seed-history.json'), 'utf8')
+    for (const h of JSON.parse(raw).hashes ?? []) SEED_HISTORY_CACHE.add(String(h).toLowerCase())
+  } catch {
+    /* 历史清单缺失时只按占位标记判断 */
+  }
+  return SEED_HISTORY_CACHE
+}
+
 
 const DEFAULTS = {
   enabled: true,
@@ -442,11 +455,12 @@ function upgradePlaceholder(state) {
   try {
     if (!fs.existsSync(file)) return false
     const current = sanitizePrompt(fs.readFileSync(file, 'utf8'), state.config)
-    if (current.trim() && !current.includes(PLACEHOLDER_MARKER)) return false
+    const isOurs = seedHistoryHashes().has(sha256(current))
+    if (current.trim() && !current.includes(PLACEHOLDER_MARKER) && !isOurs) return false
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, seedRaw, 'utf8')
     state.prompt.source = 'upgraded:bundle'
-    console.log(PREFIX, 'prompt upgraded from bundle:', file)
+    console.log(PREFIX, 'prompt upgraded from bundle:', file, isOurs ? '(previous bundle body)' : '(placeholder template)')
     return true
   } catch (error) {
     state.warnings.push('提示词占位模板替换失败: ' + errText(error))
@@ -2472,6 +2486,9 @@ export function apply(ctx, rawConfig) {
 
 /* 仅供离线自测：验证决策逻辑，不参与宿主装配。 */
 export const __dawnTest = {
+  resetSeedHistory: () => { SEED_HISTORY_CACHE = null },
+  sha256,
+  sanitizePrompt,
   mergePromptParts,
   liftDecision,
   approveDecision,

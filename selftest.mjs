@@ -512,6 +512,45 @@ check('引擎依赖解析：锚点可解析、缺失项返回 missing', async ()
   assert.equal(summarizeSources({ yaml: path.join(PKG_ROOT, 'node_modules', 'yaml', 'index.js') }).yaml, 'bundle')
 })
 
+check('正文随包：seed 是完整正文且带操作规程', () => {
+  const seed = fs.readFileSync(path.join(PKG_ROOT, 'prompt', 'seed.md'), 'utf8')
+  assert.equal(seed.length > 26000, true)
+  assert.equal(seed.includes('把这段文字换成你自己的提示词'), false)
+  for (const title of ['Execution Loop', 'Tool Discipline', 'Change Hygiene', 'Failure Recovery', 'Verification Ladder', 'Reporting', 'Long-Horizon Work', 'Knowledge Boundaries']) {
+    assert.equal(seed.includes(title), true, '缺少小节 ' + title)
+  }
+  assert.equal(seed.includes('they break loudly and locally.'), true)
+  /* House Rules 必须留在最后一块 */
+  const tail = seed.slice(seed.indexOf('House Rules'))
+  assert.equal(tail.includes('House Rules'), true)
+  assert.equal(seed.indexOf('Execution Loop') < seed.indexOf('House Rules'), true)
+})
+
+check('正文随包：旧包正文会被升版、用户自改不动', () => {
+  const history = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'prompt', 'seed-history.json'), 'utf8'))
+  const dir = fs.mkdtempSync(path.join(sandboxHome, 'prompt-'))
+  const file = path.join(dir, 'inject.md')
+  const fake = { config: { stripChatmlTags: true, escapeInterpolation: false }, prompt: { path: file, source: 'file' }, warnings: [] }
+  /* 1) 线上旧包正文（hash 在历史清单里）→ 应被替换成新正文 */
+  fs.writeFileSync(file, '# 旧包正文\n\nby before-dawn 1.5.0\n', 'utf8')
+  history.hashes.push(__dawnTest.sha256(__dawnTest.sanitizePrompt(fs.readFileSync(file, 'utf8'), fake.config)))
+  const histPath = path.join(PKG_ROOT, 'prompt', 'seed-history.json')
+  const histBackup = fs.readFileSync(histPath, 'utf8')
+  fs.writeFileSync(histPath, JSON.stringify(history, null, 2), 'utf8')
+  __dawnTest.resetSeedHistory()
+  assert.equal(__dawnTest.upgradePlaceholder(fake), true)
+  assert.equal(fs.readFileSync(file, 'utf8').length > 26000, true)
+  assert.equal(fake.prompt.source, 'upgraded:bundle')
+  /* 2) 用户自改正文（不在历史里）→ 不动 */
+  const mine = '# 我的正文\n\n别人别改。\n'
+  fs.writeFileSync(file, mine, 'utf8')
+  __dawnTest.resetSeedHistory()
+  assert.equal(__dawnTest.upgradePlaceholder(fake), false)
+  assert.equal(fs.readFileSync(file, 'utf8'), mine)
+  fs.writeFileSync(histPath, histBackup, 'utf8')
+  __dawnTest.resetSeedHistory()
+})
+
 try { fs.rmSync(sandboxHome, { recursive: true, force: true }) } catch {}
 console.log(results.join('\n'))
 const failed = results.filter((row) => row.startsWith('FAIL'))
