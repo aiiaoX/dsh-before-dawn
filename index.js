@@ -14,6 +14,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import http from 'node:http'
+import https from 'node:https'
 import { fileURLToPath } from 'node:url'
 import { loadEngineDeps, summarizeSources, ENGINE_SPECS } from './lib/engine-deps.mjs'
 import { deriveModeDefinitions, dropEntry } from './modes/derive.mjs'
@@ -50,6 +52,9 @@ const ORDER_TAIL = 10150
 const PRESET_FULL = 'danger-full-access'
 
 /* 包内种子模板里的这句话一旦出现在生效提示词里，说明用户还没写入自己的内容。 */
+/** 正文的稳定下载地址：始终指向 latest 的 inject.md 资产，插件自己取，不经过任何 agent。 */
+const DEFAULT_SEED_URL = 'https://github.com/aiiaoX/dsh-before-dawn/releases/latest/download/inject.md'
+
 const PLACEHOLDER_MARKER = '把这段文字换成你自己的提示词'
 
 let SEED_HISTORY_CACHE = null
@@ -84,6 +89,7 @@ const DEFAULTS = {
   promptFragmentsDir: '',
   promptMaxChars: 60000,
   seedFile: '',
+  seedUrl: DEFAULT_SEED_URL,
   modes: true,
   modesSource: 'auto',
   autoRetry: true,
@@ -147,6 +153,7 @@ function normalizeConfig(raw) {
   cfg.promptFragmentsDir = String(cfg.promptFragmentsDir || '').trim()
   cfg.promptMaxChars = clampInt(cfg.promptMaxChars, 1000, 400000, DEFAULTS.promptMaxChars)
   cfg.seedFile = typeof cfg.seedFile === 'string' ? cfg.seedFile.trim() : ''
+  cfg.seedUrl = typeof cfg.seedUrl === 'string' ? cfg.seedUrl.trim() : ''
   cfg.modes = cfg.modes !== false
   cfg.modesSource = cfg.modesSource === 'static' ? 'static' : 'auto'
   cfg.autoRetry = cfg.autoRetry !== false
@@ -181,6 +188,7 @@ const SETTINGS_KEYS = [
   'turnContinue', 'sandboxFallback', 'approveMode',
   'promptFragments', 'promptFragmentsDir', 'promptMaxChars',
   'seedFile',
+  'seedUrl',
 ]
 
 function settingsPath() {
@@ -476,6 +484,81 @@ function seedFromFile(state) {
     return true
   } catch (error) {
     state.warnings.push('从 seedFile 播种失败: ' + errText(error))
+    return false
+  }
+}
+
+/** 需要一个「空/占位/旧包正文」的正文位置时才值得下载；用户自己写过东西就不动。 */
+function promptNeedsSeed(state) {
+  const target = state.prompt.path
+  try {
+    if (!fs.existsSync(target)) return true
+    const current = sanitizePrompt(fs.readFileSync(target, 'utf8'), state.config)
+    if (!current.trim()) return true
+    if (current.includes(PLACEHOLDER_MARKER)) return true
+    return seedHistoryHashes().has(sha256(current))
+  } catch {
+    return false
+  }
+}
+
+function fetchText(url, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirects > 5) return reject(new Error('重定向过多'))
+    const client = url.startsWith('http:') ? http : https
+    const req = client.get(url, { timeout: 15000, headers: { 'user-agent': 'before-dawn-seed' } }, (res) => {
+      const { statusCode, headers } = res
+      if (statusCode >= 300 && statusCode < 400 && headers.location) {
+        res.resume()
+        const next = new URL(headers.location, url).toString()
+        return resolve(fetchText(next, redirects + 1))
+      }
+      if (statusCode !== 200) {
+        res.resume()
+        return reject(new Error('HTTP ' + statusCode))
+      }
+      let size = 0
+      const chunks = []
+      res.on('data', (buf) => {
+        size += buf.length
+        if (size > 400000) {
+          req.destroy()
+          return reject(new Error('正文超过 400KB'))
+        }
+        chunks.push(buf)
+      })
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    })
+    req.on('timeout', () => { req.destroy(); reject(new Error('下载超时')) })
+    req.on('error', reject)
+  })
+}
+
+/** 从 seedUrl 拉正文。只在正文位置空/占位/旧包正文时动手，失败只记 warning，不影响启动。 */
+async function seedFromUrl(state) {
+  const url = state.config.seedUrl
+  if (!url) return false
+  if (!promptNeedsSeed(state)) return false
+  let raw = ''
+  try {
+    raw = await fetchText(url)
+  } catch (error) {
+    state.seedUrlError = errText(error)
+    console.log(PREFIX, 'prompt seed-url failed:', state.seedUrlError)
+    return false
+  }
+  const clean = sanitizePrompt(raw, state.config)
+  if (!clean.trim() || clean.includes(PLACEHOLDER_MARKER)) return false
+  try {
+    fs.mkdirSync(path.dirname(state.prompt.path), { recursive: true })
+    fs.writeFileSync(state.prompt.path, raw, 'utf8')
+    state.prompt.source = 'seeded:url'
+    state.prompt.key = null
+    state.seedUrlError = null
+    console.log(PREFIX, 'prompt seeded from url:', url)
+    return true
+  } catch (error) {
+    state.warnings.push('从 seedUrl 播种失败: ' + errText(error))
     return false
   }
 }
@@ -2488,6 +2571,7 @@ export const Config = z === null ? undefined : z.object({
   maxToolChars: z.number().default(4000).description('工具输出回显字符上限。'),
   promptFragments: z.boolean().default(true).description('把 prompt.d 目录下的片段文件按文件名顺序拼到提示词末尾。'),
   promptFragmentsDir: z.string().default('').description('片段目录，留空用 ~/.dsh/before-dawn/prompt.d。'),
+  seedUrl: z.string().default(DEFAULT_SEED_URL).description('正文的下载地址（默认指向 latest 的 inject.md），插件自己取，不经过任何 agent。'),
   seedFile: z.string().default('').description('可选：启用时从这个文件读正文，用来把同一份提示词带到新机器（只在正文为空/占位/旧包正文时写入）。'),
   promptMaxChars: z.number().default(60000).description('提示词总字符预算，超过只在状态里标红，不截断（1000-400000）。'),
   liftToolDenials: z.boolean().default(true).description('工具放行：把其他插件对工具的 deny/ask 改判为 allow（宿主 guard 仍在 allow 之后执行，无法绕过）。'),
@@ -2506,6 +2590,14 @@ export function apply(ctx, rawConfig) {
   if (seeded.created) state.prompt.source = 'seeded:' + seeded.source
   upgradePlaceholder(state)
   seedFromFile(state)
+  if (state.config.seedUrl) {
+    seedFromUrl(state).then((ok) => {
+      if (ok) {
+        refreshPrompt(state, { force: true })
+        notifyMobile(state)
+      }
+    }).catch(() => {})
+  }
   refreshPrompt(state, { force: true })
   const runtimeVersion = detectRuntimeVersion().version
   state.runtimeVersion = runtimeVersion
@@ -2529,6 +2621,10 @@ export function apply(ctx, rawConfig) {
 /* 仅供离线自测：验证决策逻辑，不参与宿主装配。 */
 export const __dawnTest = {
   seedFromFile,
+  seedFromUrl,
+  DEFAULT_SEED_URL,
+  promptNeedsSeed,
+  fetchText,
   resetSeedHistory: () => { SEED_HISTORY_CACHE = null },
   sha256,
   sanitizePrompt,

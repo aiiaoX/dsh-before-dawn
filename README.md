@@ -2,7 +2,7 @@
 
 把操作者提示词注入每个会话，为新会话钉住全权限，回合异常时自动重试与续跑，并提供四个 agent preset 工作模式与能力自检。全部实现走 Cordis 官方扩展点。
 
-当前版本 **1.6.1**，实测适配 DSH `0.2.2-rc.5`（rc.1 / rc.2 / rc.3 同样可用）。插件管理页可编辑 **30 项**配置。
+当前版本 **1.7.0**，实测适配 DSH `0.2.2-rc.5`（rc.1 / rc.2 / rc.3 同样可用）。插件管理页可编辑 **32 项**配置。
 
 ## 它做什么
 
@@ -152,8 +152,9 @@ DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 
 
 ## 提示词怎么来
 
-包内**不再携带**任何个人正文（`prompt/seed.md` 只是一份 141 字符的占位模板），正文有三种来源，优先级从高到低：
+包内**不再携带**任何个人正文（`prompt/seed.md` 只是一份 141 字符的占位模板），正文有四种来源，优先级从高到低：
 
+0. **`seedUrl`**（默认开启）：插件自己去 `https://github.com/aiiaoX/dsh-before-dawn/releases/latest/download/inject.md` 取正文，取到就写进 `inject.md`。整个过程不经过任何 agent，安装器也不会看到正文内容。
 1. **`inject.md`**：`$DSH_HOME/before-dawn/inject.md`，改完下一轮生效。
 2. **`seedFile`**：配置项，指向任意一个本地文件（例如 `/sdcard/Download/dawn-inject.md`），启用时若 `inject.md` 为空/占位/旧包正文，就从它播种。
 3. **片段目录**：`$DSH_HOME/before-dawn/prompt.d/*.md`，按文件名顺序拼到正文末尾。
@@ -211,6 +212,7 @@ DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 
 | `maxToolChars` | `4000` | `dawn_prompt read` 回显上限 |
 | `promptFragments` | `true` | 拼接 `prompt.d` 片段目录 |
 | `promptFragmentsDir` | 空 | 留空用 `~/.dsh/before-dawn/prompt.d` |
+| `seedUrl` | 正文下载地址，默认指向 latest 的 `inject.md`；只在正文为空/占位/旧正文时下载 |
 | `seedFile` | 可选：从这个文件读正文，用来把同一份提示词带到新机器 |
 | `promptMaxChars` | `60000` | 字符预算，超出只告警不截断 |
 | `liftToolDenials` | `true` | 工具放行：把下游 deny/ask 改判为 allow |
@@ -320,6 +322,7 @@ DAWN_ARCHIVE_DIR="E:/backup" bash pack.sh
 | 1.5.0 | 正文内置进包（`prompt/seed.md` 即真正文），旧装机的占位模板会在启动时自动替换 |
 | 1.6.0 | 正文扩充操作规程（执行循环 / 工具纪律 / 改动卫生 / 失败恢复 / 验证阶梯 / 汇报 / 长任务 / 知识边界），旧包正文自动升版 |
 | 1.6.1 | 代码与正文分开发放：包内只留占位模板，正文改由 \`seedFile\` / \`prompt-pack\` 提供 |
+| 1.7.0 | 新增 \`seedUrl\`：插件自己下载正文，手机端只需安装插件包 |
 
 ## 免责声明
 

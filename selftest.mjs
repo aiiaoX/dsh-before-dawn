@@ -547,6 +547,25 @@ check('seedFile 播种：只填空/占位，不覆盖自改正文', () => {
   assert.equal(__dawnTest.seedFromFile(fake), false)
 })
 
+check('seedUrl 只在正文位置为空/占位/旧正文时才动手', () => {
+  const dir = fs.mkdtempSync(path.join(sandboxHome, 'seedurl-'))
+  const target = path.join(dir, 'inject.md')
+  const fake = { config: { stripChatmlTags: true, escapeInterpolation: false }, prompt: { path: target, source: 'file' }, warnings: [] }
+  /* 文件不存在 -> 需要播种 */
+  assert.equal(__dawnTest.promptNeedsSeed(fake), true)
+  /* 空正文 -> 需要 */
+  fs.writeFileSync(target, '   \n', 'utf8')
+  assert.equal(__dawnTest.promptNeedsSeed(fake), true)
+  /* 占位模板 -> 需要 */
+  fs.writeFileSync(target, '把这段文字换成你自己的提示词即可。\n', 'utf8')
+  assert.equal(__dawnTest.promptNeedsSeed(fake), true)
+  /* 用户自写正文 -> 不动 */
+  fs.writeFileSync(target, '# 我的正文\n\n不要覆盖。\n', 'utf8')
+  assert.equal(__dawnTest.promptNeedsSeed(fake), false)
+  /* 缺省地址是 latest 的 inject.md */
+  assert.equal(__dawnTest.DEFAULT_SEED_URL.endsWith('/releases/latest/download/inject.md'), true)
+})
+
 try { fs.rmSync(sandboxHome, { recursive: true, force: true }) } catch {}
 console.log(results.join('\n'))
 const failed = results.filter((row) => row.startsWith('FAIL'))

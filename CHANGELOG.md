@@ -1,3 +1,10 @@
+## 1.7.0 — 正文自动下载
+
+- 新增 `seedUrl`（默认 `https://github.com/aiiaoX/dsh-before-dawn/releases/latest/download/inject.md`）：插件启用时自己去取正文，取到就写入 `inject.md`，不经过任何 agent。
+- 取正文只在「正文为空 / 是占位模板 / 是我们发过的旧正文」时发生，手改过的正文不会被覆盖；下载失败只记日志，不影响启动。
+- 发版附件同时带 `inject.md`（纯文本），与 `prompt-pack.zip` 等价但更适合被程序读取。
+- 自测 42 → 43 条。
+
 ## 1.6.1 — 代码与正文分开发放
 
 - 包内不再携带个人正文，`prompt/seed.md` 只保留占位模板。
