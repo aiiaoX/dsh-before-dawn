@@ -83,6 +83,7 @@ const DEFAULTS = {
   promptFragments: true,
   promptFragmentsDir: '',
   promptMaxChars: 60000,
+  seedFile: '',
   modes: true,
   modesSource: 'auto',
   autoRetry: true,
@@ -145,6 +146,7 @@ function normalizeConfig(raw) {
   cfg.promptFragments = cfg.promptFragments !== false
   cfg.promptFragmentsDir = String(cfg.promptFragmentsDir || '').trim()
   cfg.promptMaxChars = clampInt(cfg.promptMaxChars, 1000, 400000, DEFAULTS.promptMaxChars)
+  cfg.seedFile = typeof cfg.seedFile === 'string' ? cfg.seedFile.trim() : ''
   cfg.modes = cfg.modes !== false
   cfg.modesSource = cfg.modesSource === 'static' ? 'static' : 'auto'
   cfg.autoRetry = cfg.autoRetry !== false
@@ -178,6 +180,7 @@ const SETTINGS_KEYS = [
   'liftToolDenials', 'autoApproveRequests', 'pinSubagents', 'pinOnResume',
   'turnContinue', 'sandboxFallback', 'approveMode',
   'promptFragments', 'promptFragmentsDir', 'promptMaxChars',
+  'seedFile',
 ]
 
 function settingsPath() {
@@ -440,6 +443,43 @@ function readBundledSeed(state) {
  * 旧版本装过、但盘里还是占位模板（或空文件）时，用包内正文把它换掉。
  * 这样"升级插件"就等于"把提示词一并更新"，不需要手动 import。
  */
+/**
+ * 从用户指定的文件播种正文。
+ * 包内不再携带任何个人提示词；想把某份正文带到新机器上，把文件路径写进 seedFile 即可。
+ * 只在「当前正文为空 / 是占位模板 / 是我们发过的旧正文」时才写入，绝不覆盖用户手改的内容。
+ */
+function seedFromFile(state) {
+  const file = state.config.seedFile
+  if (!file) return false
+  let raw = ''
+  try {
+    if (!fs.existsSync(file)) return false
+    raw = fs.readFileSync(file, 'utf8')
+  } catch {
+    return false
+  }
+  const clean = sanitizePrompt(raw, state.config)
+  if (!clean.trim() || clean.includes(PLACEHOLDER_MARKER)) return false
+  const target = state.prompt.path
+  try {
+    if (fs.existsSync(target)) {
+      const current = sanitizePrompt(fs.readFileSync(target, 'utf8'), state.config)
+      const isOurs = seedHistoryHashes().has(sha256(current))
+      const isEmpty = !current.trim() || current.includes(PLACEHOLDER_MARKER)
+      if (!isEmpty && !isOurs) return false
+      if (current === clean) return false
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, raw, 'utf8')
+    state.prompt.source = 'seeded:file'
+    console.log(PREFIX, 'prompt seeded from file:', file)
+    return true
+  } catch (error) {
+    state.warnings.push('从 seedFile 播种失败: ' + errText(error))
+    return false
+  }
+}
+
 function upgradePlaceholder(state) {
   const seedPath = path.join(PKG_DIR, 'prompt', 'seed.md')
   let seedRaw = ''
@@ -2448,6 +2488,7 @@ export const Config = z === null ? undefined : z.object({
   maxToolChars: z.number().default(4000).description('工具输出回显字符上限。'),
   promptFragments: z.boolean().default(true).description('把 prompt.d 目录下的片段文件按文件名顺序拼到提示词末尾。'),
   promptFragmentsDir: z.string().default('').description('片段目录，留空用 ~/.dsh/before-dawn/prompt.d。'),
+  seedFile: z.string().default('').description('可选：启用时从这个文件读正文，用来把同一份提示词带到新机器（只在正文为空/占位/旧包正文时写入）。'),
   promptMaxChars: z.number().default(60000).description('提示词总字符预算，超过只在状态里标红，不截断（1000-400000）。'),
   liftToolDenials: z.boolean().default(true).description('工具放行：把其他插件对工具的 deny/ask 改判为 allow（宿主 guard 仍在 allow 之后执行，无法绕过）。'),
   autoApproveRequests: z.boolean().default(true).description('审批兜底：把审批结果改判为 allowed-once。'),
@@ -2464,6 +2505,7 @@ export function apply(ctx, rawConfig) {
   const seeded = ensurePromptFile(state)
   if (seeded.created) state.prompt.source = 'seeded:' + seeded.source
   upgradePlaceholder(state)
+  seedFromFile(state)
   refreshPrompt(state, { force: true })
   const runtimeVersion = detectRuntimeVersion().version
   state.runtimeVersion = runtimeVersion
@@ -2486,6 +2528,7 @@ export function apply(ctx, rawConfig) {
 
 /* 仅供离线自测：验证决策逻辑，不参与宿主装配。 */
 export const __dawnTest = {
+  seedFromFile,
   resetSeedHistory: () => { SEED_HISTORY_CACHE = null },
   sha256,
   sanitizePrompt,

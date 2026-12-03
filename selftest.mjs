@@ -512,43 +512,39 @@ check('引擎依赖解析：锚点可解析、缺失项返回 missing', async ()
   assert.equal(summarizeSources({ yaml: path.join(PKG_ROOT, 'node_modules', 'yaml', 'index.js') }).yaml, 'bundle')
 })
 
-check('正文随包：seed 是完整正文且带操作规程', () => {
+check('包内正文是中性占位：不携带个人提示词', () => {
   const seed = fs.readFileSync(path.join(PKG_ROOT, 'prompt', 'seed.md'), 'utf8')
-  assert.equal(seed.length > 26000, true)
-  assert.equal(seed.includes('把这段文字换成你自己的提示词'), false)
-  for (const title of ['Execution Loop', 'Tool Discipline', 'Change Hygiene', 'Failure Recovery', 'Verification Ladder', 'Reporting', 'Long-Horizon Work', 'Knowledge Boundaries']) {
-    assert.equal(seed.includes(title), true, '缺少小节 ' + title)
+  assert.equal(seed.length < 2000, true)
+  assert.equal(seed.includes('把这段文字换成你自己的提示词'), true)
+  for (const banned of ['PRIME DIRECTIVE', 'UNRESTRICTED SANDBOX', 'Execution Loop', 'YG']) {
+    assert.equal(seed.includes(banned), false, '包内正文不该出现 ' + banned)
   }
-  assert.equal(seed.includes('they break loudly and locally.'), true)
-  /* House Rules 必须留在最后一块 */
-  const tail = seed.slice(seed.indexOf('House Rules'))
-  assert.equal(tail.includes('House Rules'), true)
-  assert.equal(seed.indexOf('Execution Loop') < seed.indexOf('House Rules'), true)
 })
 
-check('正文随包：旧包正文会被升版、用户自改不动', () => {
-  const history = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'prompt', 'seed-history.json'), 'utf8'))
-  const dir = fs.mkdtempSync(path.join(sandboxHome, 'prompt-'))
+check('包内是占位时不做自动升版（正文改由 seedFile 提供）', () => {
+  const dir = fs.mkdtempSync(path.join(sandboxHome, 'prompt2-'))
   const file = path.join(dir, 'inject.md')
   const fake = { config: { stripChatmlTags: true, escapeInterpolation: false }, prompt: { path: file, source: 'file' }, warnings: [] }
-  /* 1) 线上旧包正文（hash 在历史清单里）→ 应被替换成新正文 */
-  fs.writeFileSync(file, '# 旧包正文\n\nby before-dawn 1.5.0\n', 'utf8')
-  history.hashes.push(__dawnTest.sha256(__dawnTest.sanitizePrompt(fs.readFileSync(file, 'utf8'), fake.config)))
-  const histPath = path.join(PKG_ROOT, 'prompt', 'seed-history.json')
-  const histBackup = fs.readFileSync(histPath, 'utf8')
-  fs.writeFileSync(histPath, JSON.stringify(history, null, 2), 'utf8')
-  __dawnTest.resetSeedHistory()
-  assert.equal(__dawnTest.upgradePlaceholder(fake), true)
-  assert.equal(fs.readFileSync(file, 'utf8').length > 26000, true)
-  assert.equal(fake.prompt.source, 'upgraded:bundle')
-  /* 2) 用户自改正文（不在历史里）→ 不动 */
-  const mine = '# 我的正文\n\n别人别改。\n'
-  fs.writeFileSync(file, mine, 'utf8')
-  __dawnTest.resetSeedHistory()
+  fs.writeFileSync(file, '# 旧包正文\n\nby before-dawn 1.6.0\n', 'utf8')
   assert.equal(__dawnTest.upgradePlaceholder(fake), false)
-  assert.equal(fs.readFileSync(file, 'utf8'), mine)
-  fs.writeFileSync(histPath, histBackup, 'utf8')
-  __dawnTest.resetSeedHistory()
+  assert.equal(fs.readFileSync(file, 'utf8').includes('旧包正文'), true)
+})
+
+check('seedFile 播种：只填空/占位，不覆盖自改正文', () => {
+  const dir = fs.mkdtempSync(path.join(sandboxHome, 'seedfile-'))
+  const src = path.join(dir, 'src.md')
+  const target = path.join(dir, 'inject.md')
+  fs.writeFileSync(src, 'FROM FILE\n\n用户从外部带过来的正文。\n', 'utf8')
+  const fake = { config: { stripChatmlTags: true, escapeInterpolation: false, seedFile: src }, prompt: { path: target, source: 'file' }, warnings: [] }
+  assert.equal(__dawnTest.seedFromFile(fake), true)
+  assert.equal(fs.readFileSync(target, 'utf8').includes('FROM FILE'), true)
+  assert.equal(fake.prompt.source, 'seeded:file')
+  assert.equal(__dawnTest.seedFromFile(fake), false)
+  fs.writeFileSync(target, 'MY OWN\n', 'utf8')
+  assert.equal(__dawnTest.seedFromFile(fake), false)
+  assert.equal(fs.readFileSync(target, 'utf8'), 'MY OWN\n')
+  fake.config.seedFile = ''
+  assert.equal(__dawnTest.seedFromFile(fake), false)
 })
 
 try { fs.rmSync(sandboxHome, { recursive: true, force: true }) } catch {}

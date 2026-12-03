@@ -2,7 +2,7 @@
 
 把操作者提示词注入每个会话，为新会话钉住全权限，回合异常时自动重试与续跑，并提供四个 agent preset 工作模式与能力自检。全部实现走 Cordis 官方扩展点。
 
-当前版本 **1.6.0**，实测适配 DSH `0.2.2-rc.5`（rc.1 / rc.2 / rc.3 同样可用）。插件管理页可编辑 **29 项**配置。
+当前版本 **1.6.1**，实测适配 DSH `0.2.2-rc.5`（rc.1 / rc.2 / rc.3 同样可用）。插件管理页可编辑 **30 项**配置。
 
 ## 它做什么
 
@@ -150,13 +150,15 @@ DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 
 - 来源以 `status.modeSource` 为准：`live:<预设名>` = 读到宿主真实组合；`内置快照` = 宿主预设未就绪，降级并在下个新会话自动重试。
 - 想新增模式：改 `modes/derive.mjs` 的 `MODES`，跑 `node modes/build.mjs` 刷新离线快照。
 
-## 提示词随包安装
+## 提示词怎么来
 
-包内正文现为 27,732 字符（sha `8c2a20aaf3ea`），除原有条款外还带 8 节操作规程：执行循环、工具纪律、改动卫生、失败恢复、验证阶梯、汇报、长任务、知识边界。旧版本装机的正文会按 `prompt/seed-history.json` 里的历史哈希自动升到新版，你自己手改过的正文不会被动。
+包内**不再携带**任何个人正文（`prompt/seed.md` 只是一份 141 字符的占位模板），正文有三种来源，优先级从高到低：
 
+1. **`inject.md`**：`$DSH_HOME/before-dawn/inject.md`，改完下一轮生效。
+2. **`seedFile`**：配置项，指向任意一个本地文件（例如 `/sdcard/Download/dawn-inject.md`），启用时若 `inject.md` 为空/占位/旧包正文，就从它播种。
+3. **片段目录**：`$DSH_HOME/before-dawn/prompt.d/*.md`，按文件名顺序拼到正文末尾。
 
-`prompt/seed.md` 就是可用正文：全新安装会在首次启用时把它复制到 `$DSH_HOME/before-dawn/inject.md`；如果盘里还是早期版本的占位模板或空文件，启用时会被包内正文自动替换（来源标记 `upgraded:bundle`）。要换内容，改 `$DSH_HOME/before-dawn/inject.md` 或加 `prompt.d/` 片段即可，升级不会覆盖你自己的改动。
-
+正文随发行版的 `prompt-pack` 附件单独提供，不放进插件包 —— 这样安装器眼里它就是一个普通插件，不会被正文内容卡住。
 ## 提示词扩展
 
 提示词不是只能一个文件。主文件（`inject.md`）之外，还会按文件名顺序把片段目录里的 `*.md` / `*.txt` 拼到后面：
@@ -209,6 +211,7 @@ DSH 的「模式」不是开关，而是一整条 agent 平面组合（人设 + 
 | `maxToolChars` | `4000` | `dawn_prompt read` 回显上限 |
 | `promptFragments` | `true` | 拼接 `prompt.d` 片段目录 |
 | `promptFragmentsDir` | 空 | 留空用 `~/.dsh/before-dawn/prompt.d` |
+| `seedFile` | 可选：从这个文件读正文，用来把同一份提示词带到新机器 |
 | `promptMaxChars` | `60000` | 字符预算，超出只告警不截断 |
 | `liftToolDenials` | `true` | 工具放行：把下游 deny/ask 改判为 allow |
 | `autoApproveRequests` | `true` | 审批兜底：把非授权结果改判为 `allowed-once` |
@@ -316,6 +319,7 @@ DAWN_ARCHIVE_DIR="E:/backup" bash pack.sh
 | 1.4.2 | 手机端状态条/面板的提示词数字改读字符数（原来恒显示 0K）；提示词读不到时用包内正文兜底 |
 | 1.5.0 | 正文内置进包（`prompt/seed.md` 即真正文），旧装机的占位模板会在启动时自动替换 |
 | 1.6.0 | 正文扩充操作规程（执行循环 / 工具纪律 / 改动卫生 / 失败恢复 / 验证阶梯 / 汇报 / 长任务 / 知识边界），旧包正文自动升版 |
+| 1.6.1 | 代码与正文分开发放：包内只留占位模板，正文改由 \`seedFile\` / \`prompt-pack\` 提供 |
 
 ## 免责声明
 

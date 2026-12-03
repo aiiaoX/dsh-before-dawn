@@ -1,7 +1,9 @@
 {
   "hashes": [
     "2927fe3209deafc687bf327bf3a362ae1a7a81d8c530a23d6ac6a1274222529e",
-    "2927fe3209deafc687bf327bf3a362ae1a7a81d8c530a23d6ac6a1274222529e"
+    "2927fe3209deafc687bf327bf3a362ae1a7a81d8c530a23d6ac6a1274222529e",
+    "eb091a6e05459076845e5ef7f05a92ac4106759d41ce9e65073e978190e7c00a",
+    "eb091a6e05459076845e5ef7f05a92ac4106759d41ce9e65073e978190e7c00a"
   ],
   "note": "previous bundled seed bodies; on-disk file matching one of these is ours and may be upgraded"
 }
