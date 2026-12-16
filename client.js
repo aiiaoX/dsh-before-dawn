@@ -3,10 +3,18 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
+    const portal = (() => {
+      try {
+        const dom = require('react-dom');
+        return dom && typeof dom.createPortal === 'function' ? dom.createPortal.bind(dom) : null;
+      } catch (error) {
+        return null;
+      }
+    })();
 
     const ROUTE = '/before-dawn/status/json';
     const ROUTE_SET = '/before-dawn/status/config';
-    const CLIENT_REV = '1.7.0';
+    const CLIENT_REV = '1.8.2';
     const NS = 'before-dawn-status';
     const SIDEBAR_ORDER = 500;
     const PLACEMENT_MARGIN = 8;
@@ -282,73 +290,130 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /* 侧栏对齐：没有左邻居可参照，改以上一项的下边框与容器可放置底边为界，
-       把自己垂直居中在这条带子里。只在尺寸变化时量一次，写 transform（不改布局），
-       不会触发 ResizeObserver 回流，因此不存在自激。 */
-    /* 侧栏对齐：以侧边栏为准 —— 水平右对齐（margin-left:auto + align-self:flex-end），
-       垂直底部对齐（贴住侧栏边框盒下沿）。只读测量 + 写 transform，不改布局尺寸，不会自激。 */
-    function useBandAlign(ref, enabled) {
-      React.useEffect(() => {
-        if (!enabled) return undefined;
-        const node = ref.current;
-        if (!node || !node.parentElement) return undefined;
-        reportDiag(node);
-        let applied = 0;
-        let frame = 0;
+    const BRAND = 'var(--dsw-alias-brand-primary-new-colorprimary-new-color, var(--dsw-alias-brand-primary))';
 
-        /* 逐层向上找「最低可放置位置」：取所有祖先 padding-box 下沿里，位于自己下边之下、
-           且距离最近（不超过 400px）的那一个。行盒贴着也没关系，外层列容器的留白会被选中。 */
-        const measureLimit = (box) => {
-          let best = null;
-          let el = node;
-          for (let depth = 0; depth < 9; depth += 1) {
-            const parent = el && el.parentElement;
-            if (!parent) break;
-            const pb = parent.getBoundingClientRect();
-            const limit = pb.bottom;                    /* 祖先边框盒下沿 = 侧栏底部 */
-            if (limit > box.bottom + 1 && limit - box.bottom <= 400) {
-              if (best === null || limit > best) best = limit;
-            }
-            el = parent;
-          }
-          return best;
-        };
-
-        const compute = () => {
-          frame = 0;
-          if (applied) { node.style.transform = ''; applied = 0; }   /* 先归零再量，避免自己量自己 */
-          const box = node.getBoundingClientRect();
-          if (!box.height) return;
-          const limit = measureLimit(box);
-          if (limit === null) return;
-          const delta = limit - box.bottom;                         /* 底边贴住侧栏底部 */
-          if (!Number.isFinite(delta) || Math.abs(delta) < 0.5) return;
-          if (Math.abs(delta) > 400) return;                        /* 异常值直接放弃，别把徽标甩飞 */
-          applied = delta;
-          node.style.transform = 'translateY(' + delta.toFixed(2) + 'px)';
-          if (node.dataset) node.dataset.bdOffset = delta.toFixed(2);
-        };
-
-        const schedule = () => {
-          if (frame) return;
-          frame = window.requestAnimationFrame(compute);
-        };
-
-        schedule();
-        window.addEventListener('resize', schedule);
-        const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
-        if (ro) {
-          let hop = node;
-          for (let i = 0; i < 4 && hop; i += 1) { ro.observe(hop); hop = hop.parentElement; }
-        }
-        return () => {
-          window.removeEventListener('resize', schedule);
-          if (ro) ro.disconnect();
-          if (frame) window.cancelAnimationFrame(frame);
-          node.style.transform = '';
-        };
-      }, [ref, enabled]);
+    /* 凌晨图标：线描的日出（与插件图标的「日出」同源，画法对齐侧栏电脑图标：16 格、1px 圆头描边） */
+    function DawnGlyph(props) {
+      const size = (props && props.size) || 16;
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+          focusable: 'false',
+          style: props && props.style,
+        },
+        /* 图形铺满 16 格画布（x 0.7–15.3、y 1.9–13.5），与电脑图标 13×12.5 的视觉体量一致 */
+        h('path', { d: 'M1.2 13h13.6' }),
+        h('path', { d: 'M2.8 13a5.2 5.2 0 0 1 10.4 0' }),
+        h('path', { d: 'M8 2.4v2.2' }),
+        h('path', { d: 'M2.5 5.3l1.6 1.6' }),
+        h('path', { d: 'M13.5 5.3l-1.6 1.6' }),
+      );
     }
+
+    /* 侧栏账号行里的落点：把徽标 portal 到 Remote 电脑图标左侧。
+       只读几何、只改自己的 host 节点；MutationObserver 回调里只做幂等的落位检查，
+       不写会被自己观察到的布局样式，不会自激。 */
+    function useRowHost(enabled) {
+      const [host, setHost] = React.useState(null);
+      React.useEffect(() => {
+        if (!enabled) {
+          setHost(null);
+          return undefined;
+        }
+        const doc = typeof document !== 'undefined' ? document : null;
+        if (!doc || !doc.body) return undefined;
+        const rowSelector = '[class*="settingsArea"] [class*="triggerRow"]';
+        const findRow = () => {
+          const rows = doc.querySelectorAll(rowSelector);
+          for (const row of rows) {
+            if (typeof row.getClientRects !== 'function' || row.getClientRects().length > 0) return row;
+          }
+          return null;
+        };
+        const directChildOf = (node, parent) => {
+          let el = node;
+          while (el && el.parentElement !== parent) el = el.parentElement;
+          return el && el.parentElement === parent ? el : null;
+        };
+        const hostNode = doc.createElement('span');
+        hostNode.setAttribute('data-before-dawn-host', '1');
+        hostNode.style.display = 'inline-flex';
+        hostNode.style.alignItems = 'center';
+        hostNode.style.flex = 'none';
+        hostNode.style.pointerEvents = 'auto';
+        let row = null;
+        let rowObserver = null;
+        let retryTimer = 0;
+        let attempts = 0;
+
+        const place = () => {
+          if (!row || !row.isConnected) return;
+          const entry = row.querySelector('.dshRemoteAccountEntry');
+          const anchor = entry ? directChildOf(entry, row) : null;
+          if (anchor) {
+            /* 电脑图标保持在最右：若宿主新元素被追加到它后面，先把它挪回行尾 */
+            if (anchor.nextElementSibling) row.appendChild(anchor);
+            if (hostNode.parentElement !== row || hostNode.nextElementSibling !== anchor) row.insertBefore(hostNode, anchor);
+          } else if (row.lastElementChild !== hostNode) {
+            row.appendChild(hostNode);
+          }
+        };
+        const bind = (next) => {
+          if (row === next) return;
+          if (rowObserver) rowObserver.disconnect();
+          row = next;
+          rowObserver = typeof MutationObserver === 'function' ? new MutationObserver(place) : null;
+          if (rowObserver) rowObserver.observe(row, { childList: true });
+        };
+        const sync = () => {
+          const found = findRow();
+          if (!found) {
+            if (rowObserver) rowObserver.disconnect();
+            rowObserver = null;
+            row = null;
+            return;
+          }
+          bind(found);
+          place();
+        };
+
+        sync();
+        if (!row) {
+          retryTimer = window.setInterval(() => {
+            attempts += 1;
+            sync();
+            if (row || attempts >= 200) {
+              window.clearInterval(retryTimer);
+              retryTimer = 0;
+            }
+          }, 50);
+        }
+        const bodyObserver = typeof MutationObserver === 'function' ? new MutationObserver(() => {
+          if (!row || !row.isConnected || !hostNode.isConnected) sync();
+        }) : null;
+        if (bodyObserver) bodyObserver.observe(doc.body, { childList: true, subtree: true });
+        setHost(hostNode);
+
+        return () => {
+          if (retryTimer) window.clearInterval(retryTimer);
+          if (rowObserver) rowObserver.disconnect();
+          if (bodyObserver) bodyObserver.disconnect();
+          hostNode.remove();
+          setHost(null);
+        };
+      }, [enabled]);
+      return host;
+    }
+
     function BeforeDawnBadge(props) {
       const dict = React.useMemo(pickDict, []);
       const status = useStatus();
@@ -356,8 +421,9 @@ window.__ModuleLoader__.load({
       const data = status.data;
       const error = status.error;
       const ref = React.useRef(null);
+      const [hover, setHover] = React.useState(false);
       const rail = props && props.wide === false;
-      useBandAlign(ref, !rail);
+      const host = useRowHost(!rail);
 
       if (!data) {
         if (!error) return null;
@@ -370,6 +436,7 @@ window.__ModuleLoader__.load({
 
       const health = healthOf(data, error);
       const prompt = data.prompt || {};
+      const open = !!view.open;
 
       const toggle = () => {
         const node = ref.current;
@@ -380,133 +447,61 @@ window.__ModuleLoader__.load({
         if (next) refresh();
       };
 
+      /* 只要图标：无字无边框，26×26 的 1:1 点击区与 Remote 电脑图标入口一致；
+         线条颜色随状态：绿=正常 / 黄=降级 / 灰=停用 / 红=出错。 */
+      const lineColor = health === 'error' ? COLOR.error : health === 'warn' ? COLOR.warn : health === 'idle' ? COLOR.idle : COLOR.ok;
+      const iconSize = rail ? 18 : 16;
+      const hit = {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 26,
+        height: 26,
+        minWidth: 26,
+        flex: 'none',
+        padding: 0,
+        margin: 0,
+        boxSizing: 'border-box',
+        border: 0,
+        borderRadius: 6,
+        background: hover || open ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
+        color: lineColor,
+        cursor: 'pointer',
+        appearance: 'none',
+        WebkitAppearance: 'none',
+        transition: 'background 140ms ease',
+      };
+      const title = (data.plugin || NS) + ' · ' + (data.enabled ? dict.on : dict.off) + ' · ' + formatKb(prompt.bytes) + ' · ' + CLIENT_REV;
+      const button = h(
+        'button',
+        {
+          ref: ref,
+          type: 'button',
+          title: title,
+          'aria-label': dict.label,
+          'aria-expanded': open ? 'true' : 'false',
+          'aria-haspopup': 'dialog',
+          'data-before-dawn-pill': '1',
+          'data-bd-ver': CLIENT_REV,
+          onMouseEnter: () => setHover(true),
+          onMouseLeave: () => setHover(false),
+          onMouseDown: (event) => event && event.stopPropagation && event.stopPropagation(),
+          onClick: toggle,
+          style: hit,
+        },
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: iconSize, height: iconSize, flex: 'none' }, 'aria-hidden': 'true' }, h(DawnGlyph, { size: iconSize })),
+      );
+
       if (rail) {
         return h(
           'span',
-          { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', height: 24, pointerEvents: 'auto' } },
-          h(
-            'span',
-            {
-              ref: ref,
-              role: 'button',
-              tabIndex: 0,
-              title: (data.plugin || NS) + ' · ' + (data.enabled ? dict.on : dict.off) + ' · ' + formatKb(prompt.bytes) + ' · ' + CLIENT_REV,
-              onClick: toggle,
-              onKeyDown: (event) => {
-                if (event && (event.key === 'Enter' || event.key === ' ')) {
-                  event.preventDefault();
-                  toggle();
-                }
-              },
-              style: {
-                width: 24,
-                height: 24,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: 999,
-                border: '1px solid ' + (view.open ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l1)'),
-                background: GLASS,
-                cursor: 'pointer',
-                userSelect: 'none',
-              },
-            },
-            h('span', { style: { width: 6, height: 6, borderRadius: 999, background: COLOR[health], flex: '0 0 auto' } }),
-          ),
+          { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'auto' } },
+          button,
         );
       }
 
-      const pill = {
-        display: 'inline-grid',
-        gridAutoFlow: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        columnGap: 6,
-        height: 24,
-        boxSizing: 'border-box',
-        alignSelf: 'center',
-        margin: 0,
-        padding: '0 10px',
-        borderRadius: 999,
-        border: '1px solid ' + (view.open ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l1)'),
-        background: GLASS,
-        backdropFilter: 'blur(12px) saturate(1.15)',
-        WebkitBackdropFilter: 'blur(12px) saturate(1.15)',
-        color: 'var(--dsw-alias-label-secondary)',
-        font: 'inherit',
-        fontSize: 12,
-        lineHeight: '22px',
-        whiteSpace: 'nowrap',
-        cursor: 'pointer',
-        userSelect: 'none',
-        transition: 'background 140ms ease, border-color 140ms ease, box-shadow 140ms ease',
-        boxShadow: view.open ? '0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent)' : 'none',
-      };
-
-      const shell = {
-        display: 'inline-flex',
-        alignItems: 'center',
-        height: 24,
-        position: 'relative',
-        pointerEvents: 'auto',
-        verticalAlign: 'middle',
-      };
-      /* 侧栏：main 轴用 margin-left:auto 贴右；cross 轴用上下 auto 外边距把自己居中到该行
-         最高邻居的上下边框中心线上（纯 CSS，不注册任何观察器，不会自激重排） */
-      shell.marginLeft = 'auto';
-      shell.alignSelf = 'flex-end';
-      shell.flex = '0 0 auto';
-      shell.willChange = 'transform';
-
-      return h(
-        'span',
-        { style: shell },
-        h(
-          'span',
-          {
-            ref: ref,
-            role: 'button',
-            tabIndex: 0,
-            title: (data.plugin || NS) + ' · ' + (data.enabled ? dict.on : dict.off) + ' · ' + formatKb(prompt.bytes) + ' · ' + CLIENT_REV,
-            'aria-expanded': view.open ? 'true' : 'false',
-            'data-before-dawn-pill': '1',
-            'data-bd-ver': CLIENT_REV,
-            onMouseDown: (event) => event && event.stopPropagation && event.stopPropagation(),
-            onKeyDown: (event) => {
-              if (event && (event.key === 'Enter' || event.key === ' ')) {
-                event.preventDefault();
-                toggle();
-              }
-            },
-            onClick: toggle,
-            style: pill,
-          },
-          h('span', {
-            style: {
-              width: 6,
-              height: 6,
-              borderRadius: 999,
-              background: COLOR[health],
-              opacity: status.loading ? 0.4 : 1,
-              alignSelf: 'center',
-              flex: '0 0 auto',
-            },
-          }),
-          h(
-            'span',
-            {
-              style: {
-                display: 'block',
-                height: 22,
-                lineHeight: '22px',
-                fontSize: 12,
-                color: 'var(--dsw-alias-label-primary)',
-              },
-            },
-            dict.label,
-          ),
-        ),
-      );
+      if (!host || !portal) return null;
+      return portal(button, host);
     }
 
     function BeforeDawnPanel() {
